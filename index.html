@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>Train Speedometer</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚆</text></svg>">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <header>
@@ -17,7 +17,7 @@
 <main>
   <section class="card now" aria-label="Current speed">
     <p id="status" role="status">Press Start and allow location access.</p>
-    <p class="speed"><span id="speed">–</span> <span class="u">km/h</span></p>
+    <p class="speed"><span id="about" class="u2" hidden>≈</span><span id="speed">–</span> <span class="u">km/h</span></p>
     <div class="extremes">
       <div><span class="label">Session min</span><b id="min">–</b><small id="minAt"></small></div>
       <div><span class="label">Session max</span><b id="max">–</b><small id="maxAt"></small></div>
@@ -32,6 +32,8 @@
     <div class="row"><h2 id="accelWord">Acceleration</h2><span><b id="accel">–</b> m/s²</span></div>
     <div class="bar" aria-hidden="true"><i id="accelBar"></i></div>
     <div class="row scale" aria-hidden="true"><span>Slowing down</span><span>Speeding up</span></div>
+    <p id="accelNote"></p>
+    <label class="switch" id="facing" hidden><input type="checkbox" id="backward"> I'm facing backwards</label>
   </section>
 
   <section class="card history">
@@ -58,6 +60,6 @@
     </div>
   </section>
 </main>
-<script src="app.js?v=3"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>

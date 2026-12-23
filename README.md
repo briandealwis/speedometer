@@ -18,7 +18,9 @@ A small web page that shows how fast your train is going, using your phone's GPS
 
 A window seat helps. In tunnels the last reading is dimmed until the signal returns. Devices without GPS, such as most laptops, get a rough estimate at best, and often no speed at all.
 
-If the page says it only has a rough position, your device is locating itself from Wi-Fi or mobile masts instead of GPS. Some trains have coated windows that block GPS. Hold the phone right against the window, and check that precise location is on for your browser.
+If the page says it only has a rough position, your device is locating itself from Wi-Fi or mobile masts instead of GPS. Some trains have coated windows that block GPS. The speed is then a very rough average, marked with ≈, and can be far off. Hold the phone right against the window, and check that precise location is on for your browser.
+
+Without a usable GPS speed, acceleration comes from the phone's motion sensor. Allow motion access when asked, then hold the phone still in front of you, facing the way the train is going. If your seat faces the other way, tick **I'm facing backwards**. Curves, slopes and moving the phone affect the reading.
 
 The session survives a reload. **Reset session** clears it.
 

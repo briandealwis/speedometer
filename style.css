@@ -37,6 +37,8 @@ button.primary { background: var(--primary); border-color: var(--primary); color
   letter-spacing: -.04em; font-variant-numeric: tabular-nums;
 }
 .speed .u { font-size: 1.4rem; color: var(--muted); }
+.u2 { font-size: 3rem; color: var(--muted); vertical-align: .5em; }
+#accelNote { color: var(--muted); font-size: .9rem; margin-top: 8px; }
 .stale #speed { opacity: .4; }
 .extremes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px 0 16px; border-top: 1px solid var(--line); margin-top: 8px; }
 .extremes span, .extremes small { display: block; }
@@ -83,3 +85,5 @@ button.primary { background: var(--primary); border-color: var(--primary); color
   .speed #speed { font-size: 10rem; }
 }
 @media (prefers-reduced-motion: reduce) { .bar i { transition: none; } }
+/* Leave room for the ≈ sign on narrow phones. */
+@media (max-width: 480px) { .speed:has(#about:not([hidden])) #speed { font-size: 27vw; } }

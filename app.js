@@ -11,8 +11,8 @@ const STEADY = 0.05;     // m/s²
 const BAR_FULL = 1.5;    // m/s² at full deflection (about emergency braking)
 const UNITS = { 'km/h': 3.6, mph: 2.236936 };
 
-// Samples are [time ms, speed m/s, lat, lon].
-let samples = [], unit = 'km/h', range = 5, mapOn = true;
+// Samples are [time ms, speed m/s, lat, lon], plus a fifth value of 1 when the speed is only rough.
+let samples = [], unit = 'km/h', range = 5, mapOn = true, backward = false;
 let watchId = null, lastFixAt = 0, here = null, anchor = null, estimated = false, hasSpeed = false;
 let wakeLock = null, problem = '', lastSave = 0;
 
@@ -22,12 +22,13 @@ try {
   if (Array.isArray(s.samples)) samples = s.samples;
   if (s.unit in UNITS) unit = s.unit;
   if ([0, 5, 30].includes(s.range)) range = s.range;
+  if (typeof s.backward === 'boolean') backward = s.backward;
   if (typeof s.mapOn === 'boolean') mapOn = s.mapOn;
 } catch { /* start fresh */ }
 
 function save() {
   lastSave = Date.now();
-  try { localStorage.setItem(KEY, JSON.stringify({ samples, unit, range, mapOn })); } catch { /* storage full or blocked */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ samples, unit, range, mapOn, backward })); } catch { /* storage full or blocked */ }
 }
 
 /* ---------- measuring ---------- */
@@ -53,19 +54,40 @@ function speedFromPositions(fix) {
   return moved ? d / dt : 0;
 }
 
+// Wi-Fi or mast positions can be kilometres off, so average the movement over up to
+// three minutes: fit a straight line through the positions and take its speed.
+let coarse = [];
+function roughSpeed(fix) {
+  coarse = coarse.filter(f => fix.t - f.t < 180e3 && f.t < fix.t);
+  coarse.push(fix);
+  const last = samples.at(-1);
+  if (last && !last[4] && fix.t - last[0] < 30e3) return null;   // a proper reading is recent enough
+  if (fix.t - coarse[0].t < 60e3 || new Set(coarse.map(f => `${f.lat},${f.lon}`)).size < 3) return null;
+  const mean = k => coarse.reduce((a, f) => a + (f[k] - fix[k]), 0) / coarse.length;
+  const mt = mean('t'), mLat = mean('lat'), mLon = mean('lon');
+  let tt = 0, tLat = 0, tLon = 0;
+  for (const f of coarse) {
+    const dt = f.t - fix.t - mt;
+    tt += dt * dt; tLat += dt * (f.lat - fix.lat - mLat); tLon += dt * (f.lon - fix.lon - mLon);
+  }
+  const perDeg = 111195 * 1000;   // metres per degree, and ms to s
+  return Math.hypot(tLat / tt, tLon / tt * Math.cos(fix.lat * Math.PI / 180)) * perDeg;
+}
+
 function onFix({ coords: c, timestamp }) {
   const fix = { t: timestamp, lat: c.latitude, lon: c.longitude, acc: c.accuracy };
   problem = '';
   lastFixAt = Date.now();
   here = fix;
   const native = Number.isFinite(c.speed) && c.speed >= 0;
-  const v = native ? c.speed : speedFromPositions(fix);
+  const rough = !native && fix.acc > COARSE;
+  const v = native ? c.speed : rough ? roughSpeed(fix) : speedFromPositions(fix);
   hasSpeed = native;
   if (native) anchor = null;
   const last = samples.at(-1);
   if (v !== null && v <= MAX_SPEED && (!last || fix.t > last[0])) {
     estimated = !native;
-    samples.push([fix.t, +v.toFixed(2), +fix.lat.toFixed(5), +fix.lon.toFixed(5)]);
+    samples.push([fix.t, +v.toFixed(2), +fix.lat.toFixed(5), +fix.lon.toFixed(5), ...(rough ? [1] : [])]);
     if (Date.now() - lastSave > 10e3) save();
   }
   render();
@@ -84,11 +106,11 @@ function onError(e) {
 // Slope of a straight-line fit through the last few seconds, which evens out GPS noise.
 function acceleration() {
   const last = samples.at(-1);
-  if (!last) return null;
+  if (!last || last[4]) return null;
   let s = samples.slice(-30).filter(p => last[0] - p[0] <= 6000);
   if (s.length < 3) s = samples.slice(-2);   // slow, position-only devices
   const span = last[0] - s[0][0];
-  if (s.length < 2 || span < 2000 || span > 35e3) return null;
+  if (s.length < 2 || s.some(p => p[4]) || span < 2000 || span > 35e3) return null;
   const n = s.length;
   const mt = s.reduce((a, p) => a + (p[0] - last[0]) / 1000, 0) / n;
   const mv = s.reduce((a, p) => a + p[1], 0) / n;
@@ -96,6 +118,50 @@ function acceleration() {
   for (const p of s) { const x = (p[0] - last[0]) / 1000 - mt; num += x * (p[1] - mv); den += x * x; }
   return num / den;
 }
+
+/* ---------- motion sensor: acceleration without GPS ---------- */
+// 'off' | 'waiting' | 'on' | 'denied' | 'none'
+let motion = 'off', motionA = null, motionAt = 0;
+
+function onMotion(e) {
+  const a = e.acceleration, g = e.accelerationIncludingGravity;
+  if (!a || !g || a.x === null || g.x === null) return;
+  // What gravity adds points up on Android and down on iPhone, and there every axis is negated.
+  let up = [g.x - a.x, g.y - a.y, g.z - a.z];
+  const size = Math.hypot(...up);
+  if (size < 5) return;
+  up = up.map(n => n / size);
+  // "Ahead" is where the top edge points when flat and where the back points when upright.
+  const turn = (screen.orientation?.angle ?? window.orientation ?? 0) * Math.PI / 180;
+  const top = [Math.sin(turn), Math.cos(turn), 0];
+  // The screen faces the user, so its top and front point upwards overall. That reveals the sign.
+  const sign = up[0] * top[0] + up[1] * top[1] + up[2] >= 0 ? 1 : -1;
+  const ahead = [top[0], top[1], -1];
+  const tilt = ahead[0] * up[0] + ahead[1] * up[1] + ahead[2] * up[2];
+  const level = ahead.map((n, i) => n - tilt * up[i]), len = Math.hypot(...level);
+  if (len < .2) return;
+  const forward = sign * (a.x * level[0] + a.y * level[1] + a.z * level[2]) / len;
+  if (Math.abs(forward) > 4) return;   // the phone was moved, not the train
+  // Smooth over about 1.5 s to remove vibration.
+  const now = Date.now(), dt = now - motionAt;
+  motionA = motionA === null || dt > 3000 ? forward : motionA + (forward - motionA) * (1 - Math.exp(-dt / 1500));
+  motionAt = now;
+  motion = 'on';
+}
+// Must be called straight from a tap: iPhones only then allow the permission question.
+async function startMotion() {
+  if (!window.DeviceMotionEvent) { motion = 'none'; return; }
+  motion = 'waiting'; motionA = null;
+  try {
+    if (DeviceMotionEvent.requestPermission && await DeviceMotionEvent.requestPermission() !== 'granted') motion = 'denied';
+  } catch { motion = 'denied'; }
+  if (watchId === null) motion = 'off';
+  if (motion === 'waiting') {
+    addEventListener('devicemotion', onMotion);
+    setTimeout(() => { if (motion === 'waiting') motion = 'none'; }, 3000);
+  }
+}
+function stopMotion() { removeEventListener('devicemotion', onMotion); motion = 'off'; motionA = null; }
 
 /* ---------- start / pause ---------- */
 async function keepAwake() {
@@ -112,14 +178,16 @@ function start() {
     problem = 'Location needs a modern browser and an https:// page.';
     return render();
   }
-  problem = ''; anchor = null; here = null; lastFixAt = 0;
+  problem = ''; anchor = null; here = null; lastFixAt = 0; coarse = [];
   watchId = navigator.geolocation.watchPosition(onFix, onError, { enableHighAccuracy: true, maximumAge: 0 });
+  startMotion();
   keepAwake();
   render();
 }
 function stop() {
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
   watchId = null;
+  stopMotion();
   wakeLock?.release();
   save();
   render();
@@ -129,12 +197,15 @@ function stop() {
 const shown = v => (v * UNITS[unit]).toFixed(0);
 const clock = (t, sec) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: sec ? '2-digit' : undefined });
 
+const distance = m => m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`;
+
 function render() {
   const running = watchId !== null, last = samples.at(-1), now = Date.now();
   const live = running && lastFixAt && now - lastFixAt < (hasSpeed ? STALE : STALE_POSITION);
   const current = live && last && now - last[0] < (estimated ? STALE_POSITION : STALE);
 
   $('speed').textContent = running && last && lastFixAt ? shown(last[1]) : '–';
+  $('about').hidden = !(running && lastFixAt && last?.[4]);
   document.body.classList.toggle('stale', running && !current);
   document.querySelectorAll('.u').forEach(e => { e.textContent = unit; });
   $('unit').textContent = unit;
@@ -146,19 +217,33 @@ function render() {
   else if (!lastFixAt) msg = 'Waiting for GPS…';
   else if (!live) msg = `No position update for ${Math.round((now - lastFixAt) / 1000)} s. Showing the last reading.`;
   else if (!current) msg = here.acc > COARSE
-    ? `Only a rough position so far (within ${here.acc < 1000 ? Math.round(here.acc) + ' m' : (here.acc / 1000).toFixed(1) + ' km'}), so no speed yet. Hold your phone near a window and wait for GPS.`
+    ? `Working out a rough speed. Your position is only within ${distance(here.acc)}, so this takes a minute or so…`
     : 'Your device reports position but not speed. Estimating it as you move…';
+  else if (last[4]) msg = `Very rough speed: no GPS, position only within ${distance(here.acc)}. Try holding your phone against a window.`;
   else msg = `Live, position within ${Math.round(here.acc)} m${estimated ? ', speed estimated' : ''}`;
   if ($('status').textContent !== msg) $('status').textContent = msg;
 
-  let lo = last, hi = last;
-  for (const p of samples) { if (p[1] < lo[1]) lo = p; if (p[1] > hi[1]) hi = p; }
+  // Rough speeds only count towards min and max until there is a proper reading.
+  const good = samples.filter(p => !p[4]), pool = good.length ? good : samples;
+  let lo = pool[0], hi = pool[0];
+  for (const p of pool) { if (p[1] < lo[1]) lo = p; if (p[1] > hi[1]) hi = p; }
   for (const [id, p] of [['min', lo], ['max', hi]]) {
-    $(id).textContent = p ? shown(p[1]) : '–';
+    $(id).textContent = p ? (p[4] ? '≈' : '') + shown(p[1]) : '–';
     $(id + 'At').textContent = p ? `at ${clock(p[0])}` : '';
   }
 
-  const a = current ? acceleration() : null, bar = $('accelBar');
+  renderAccel(current);
+  const place = here || (last && { lat: last[2], lon: last[3] });
+  $('coords').textContent = place ? `${place.lat.toFixed(5)}, ${place.lon.toFixed(5)}` : 'No position yet';
+  drawChart();
+}
+
+let gpsCurrent = false;
+function renderAccel(current = gpsCurrent) {
+  gpsCurrent = current;
+  const fromGps = current ? acceleration() : null;
+  const sensor = motion === 'on' && Date.now() - motionAt < 2000 ? motionA * (backward ? -1 : 1) : null;
+  const a = fromGps ?? sensor, bar = $('accelBar');
   const steady = a !== null && Math.abs(a) < STEADY;
   $('accel').textContent = a === null ? '–' : steady ? '0.00' : (a > 0 ? '+' : '−') + Math.abs(a).toFixed(2);
   $('accelWord').textContent = a === null ? 'Acceleration' : steady ? 'Steady speed' : a > 0 ? 'Accelerating' : 'Decelerating';
@@ -167,9 +252,13 @@ function render() {
   bar.style.left = (a < 0 ? 50 - w : 50) + '%';
   bar.style.background = a < 0 ? 'var(--red)' : 'var(--blue)';
 
-  const place = here || (last && { lat: last[2], lon: last[3] });
-  $('coords').textContent = place ? `${place.lat.toFixed(5)}, ${place.lon.toFixed(5)}` : 'No position yet';
-  drawChart();
+  $('facing').hidden = fromGps !== null || sensor === null;
+  const note = fromGps !== null ? 'Measured from GPS speed.'
+    : sensor !== null ? 'Measured by the motion sensor. Hold the phone still in front of you.'
+    : watchId === null ? ''
+    : motion === 'denied' ? 'Motion access is off. Close this tab, open the page again, press Start and allow motion.'
+    : motion === 'none' ? 'No motion sensor found, so this needs GPS speed.' : 'Waiting for the motion sensor…';
+  if ($('accelNote').textContent !== note) $('accelNote').textContent = note;
 }
 
 /* ---------- history chart ---------- */
@@ -225,7 +314,7 @@ function drawChart() {
     const p = pts.reduce((a, b) => Math.abs(x(b[0]) - hoverX) < Math.abs(x(a[0]) - hoverX) ? b : a);
     const px = x(p[0]);
     out += `<line class="cross" x1="${px}" x2="${px}" y1="${T}" y2="${H - B}"/><circle class="dot" cx="${px}" cy="${y(p[1])}" r="5"/>`;
-    tip.textContent = `${shown(p[1])} ${unit} at ${clock(p[0], true)}`;
+    tip.textContent = `${p[4] ? '≈' : ''}${shown(p[1])} ${unit} at ${clock(p[0], true)}`;
     tip.style.left = Math.min(W - tip.offsetWidth / 2, Math.max(tip.offsetWidth / 2, px)) + 'px';
   }
   svg.innerHTML = out;
@@ -302,7 +391,7 @@ function markRange() {
 $('run').onclick = () => { problem = ''; watchId === null ? start() : stop(); };
 $('reset').onclick = () => {
   if (samples.length && !confirm('Clear the speed history, min and max for this session?')) return;
-  samples = []; anchor = null;
+  samples = []; anchor = null; coarse = [];
   if (watchId === null) here = null;
   save(); render();
   if (map) { marker?.remove(); circle?.remove(); marker = circle = null; trail.setLatLngs([]); updateMap(true); }
@@ -310,11 +399,14 @@ $('reset').onclick = () => {
 $('unit').onclick = () => { unit = unit === 'km/h' ? 'mph' : 'km/h'; save(); render(); };
 $('ranges').onclick = e => { if (e.target.dataset.min) { range = +e.target.dataset.min; markRange(); save(); render(); } };
 $('mapOn').onchange = e => { mapOn = e.target.checked; save(); render(); showMap(); };
+$('backward').checked = backward;
+$('backward').onchange = e => { backward = e.target.checked; save(); renderAccel(); };
 $('recenter').onclick = () => { setFollow(true); updateMap(); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) save(); else keepAwake(); });
 addEventListener('pagehide', save);
 addEventListener('resize', drawChart);
 setInterval(() => { if (watchId !== null && !document.hidden) render(); }, 1000);
+setInterval(() => { if (motion === 'on' && !document.hidden) renderAccel(); }, 250);
 
 markRange();
 render();
