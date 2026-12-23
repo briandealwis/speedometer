@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Train Speedometer</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚆</text></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Train Speedometer</h1>
+  <button id="unit" type="button" aria-label="Switch speed unit">km/h</button>
+</header>
+
+<main>
+  <section class="card now" aria-label="Current speed">
+    <p id="status" role="status">Press Start and allow location access.</p>
+    <p class="speed"><span id="speed">–</span> <span class="u">km/h</span></p>
+    <div class="extremes">
+      <div><span class="label">Session min</span><b id="min">–</b><small id="minAt"></small></div>
+      <div><span class="label">Session max</span><b id="max">–</b><small id="maxAt"></small></div>
+    </div>
+    <div class="actions">
+      <button id="run" class="primary" type="button">Start</button>
+      <button id="reset" type="button">Reset session</button>
+    </div>
+  </section>
+
+  <section class="card accel" aria-label="Acceleration">
+    <div class="row"><h2 id="accelWord">Acceleration</h2><span><b id="accel">–</b> m/s²</span></div>
+    <div class="bar" aria-hidden="true"><i id="accelBar"></i></div>
+    <div class="row scale" aria-hidden="true"><span>Slowing down</span><span>Speeding up</span></div>
+  </section>
+
+  <section class="card history">
+    <div class="row">
+      <h2>Past speed <small class="u">km/h</small></h2>
+      <div class="seg" id="ranges" role="group" aria-label="Time range">
+        <button type="button" data-min="5">5 min</button>
+        <button type="button" data-min="30">30 min</button>
+        <button type="button" data-min="0">All</button>
+      </div>
+    </div>
+    <div id="chart"><svg role="img" aria-label="Speed over time"></svg><div id="tip" hidden></div><p id="empty">Your speed history will appear here.</p></div>
+  </section>
+
+  <section class="card place">
+    <div class="row">
+      <h2>Location</h2>
+      <label class="switch"><input type="checkbox" id="mapOn"> Show map</label>
+    </div>
+    <p id="coords">No position yet</p>
+    <div id="mapWrap" hidden>
+      <div id="map"></div>
+      <button id="recenter" type="button" hidden>Follow me</button>
+    </div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
