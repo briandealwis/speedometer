@@ -1,6 +1,6 @@
 # Train Speedometer
 
-**Open it here: https://briandealwis.github.io/speedometer-/**
+**Open it here: https://briandealwis.github.io/speedometer/**
 
 A small web page that shows how fast your train is going, using your phone's GPS.
 
