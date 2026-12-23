@@ -146,7 +146,7 @@ function render() {
   else if (!lastFixAt) msg = 'Waiting for GPS…';
   else if (!live) msg = `No position update for ${Math.round((now - lastFixAt) / 1000)} s. Showing the last reading.`;
   else if (!current) msg = here.acc > COARSE
-    ? `Position is only within ${Math.round(here.acc)} m, too rough for speed. Turn on precise location for your browser.`
+    ? `Only a rough position so far (within ${here.acc < 1000 ? Math.round(here.acc) + ' m' : (here.acc / 1000).toFixed(1) + ' km'}), so no speed yet. Hold your phone near a window and wait for GPS.`
     : 'Your device reports position but not speed. Estimating it as you move…';
   else msg = `Live, position within ${Math.round(here.acc)} m${estimated ? ', speed estimated' : ''}`;
   if ($('status').textContent !== msg) $('status').textContent = msg;
