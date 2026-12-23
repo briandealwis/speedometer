@@ -1,8 +1,11 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const KEY = 'train-speedometer';
-const GAP = 20e3;        // ms without a sample before the history line breaks
-const STALE = 10e3;      // ms without a fix before the reading is marked as old
+// Devices that report speed do so about every second. Position-only devices update far less often,
+// so their readings stay valid for longer.
+const STALE = 10e3, STALE_POSITION = 60e3;   // ms before a reading is marked as old
+const GAP = 20e3, GAP_POSITION = 120e3;      // ms without a sample before the history line breaks
+const COARSE = 200;      // metres; a worse error than this means approximate location, not GPS
 const MAX_SPEED = 170;   // m/s; anything faster is a GPS glitch
 const STEADY = 0.05;     // m/s²
 const BAR_FULL = 1.5;    // m/s² at full deflection (about emergency braking)
@@ -10,7 +13,7 @@ const UNITS = { 'km/h': 3.6, mph: 2.236936 };
 
 // Samples are [time ms, speed m/s, lat, lon].
 let samples = [], unit = 'km/h', range = 5, mapOn = true;
-let watchId = null, lastFixAt = 0, here = null, anchor = null, estimated = false;
+let watchId = null, lastFixAt = 0, here = null, anchor = null, estimated = false, hasSpeed = false;
 let wakeLock = null, problem = '', lastSave = 0;
 
 /* ---------- storage: this device only ---------- */
@@ -37,11 +40,15 @@ function metres(a, b) {
 // Fallback for devices that report position but not speed: distance over time,
 // measured only once the move clearly exceeds the position error.
 function speedFromPositions(fix) {
-  if (fix.acc > 200) return null;
-  if (!anchor || fix.t - anchor.t > 60e3) { anchor = fix; return null; }
+  if (!anchor || fix.t - anchor.t > 180e3) { anchor = fix; return null; }
   const dt = (fix.t - anchor.t) / 1000, d = metres(anchor, fix);
-  const moved = d > 2 * Math.max(fix.acc, anchor.acc);
-  if (dt < 3 || (!moved && dt < 30)) return null;
+  const error = 2 * Math.max(fix.acc, anchor.acc), moved = d > error;
+  // Only call it standing still once the position error can't be hiding real movement.
+  const still = !moved && dt >= 15 && error / dt < 1.5;
+  if (dt < 3 || !(moved || still)) {
+    if (fix.acc < anchor.acc / 3) anchor = fix;   // first fixes are often rough
+    return null;
+  }
   anchor = fix;
   return moved ? d / dt : 0;
 }
@@ -53,6 +60,7 @@ function onFix({ coords: c, timestamp }) {
   here = fix;
   const native = Number.isFinite(c.speed) && c.speed >= 0;
   const v = native ? c.speed : speedFromPositions(fix);
+  hasSpeed = native;
   if (native) anchor = null;
   const last = samples.at(-1);
   if (v !== null && v <= MAX_SPEED && (!last || fix.t > last[0])) {
@@ -68,7 +76,8 @@ function onError(e) {
   if (e.code === 1) {
     stop();
     problem = 'Location access is blocked. Allow it for this site in your browser settings, then press Start.';
-  } else problem = 'No GPS signal. Try sitting closer to a window.';
+  } else if (!lastFixAt) problem = 'No position yet. Try sitting closer to a window.';
+  // Once positions have arrived, brief errors are normal; render() reports a real loss by its age.
   render();
 }
 
@@ -122,9 +131,8 @@ const clock = (t, sec) => new Date(t).toLocaleTimeString([], { hour: '2-digit', 
 
 function render() {
   const running = watchId !== null, last = samples.at(-1), now = Date.now();
-  const live = running && lastFixAt && now - lastFixAt < STALE;
-  // A native reading is current for STALE; estimated ones arrive further apart.
-  const current = live && last && now - last[0] < (estimated ? 35e3 : STALE);
+  const live = running && lastFixAt && now - lastFixAt < (hasSpeed ? STALE : STALE_POSITION);
+  const current = live && last && now - last[0] < (estimated ? STALE_POSITION : STALE);
 
   $('speed').textContent = running && last && lastFixAt ? shown(last[1]) : '–';
   document.body.classList.toggle('stale', running && !current);
@@ -136,8 +144,10 @@ function render() {
   if (problem) msg = problem;
   else if (!running) msg = samples.length ? 'Paused. Your session is kept on this device.' : 'Press Start and allow location access.';
   else if (!lastFixAt) msg = 'Waiting for GPS…';
-  else if (!live) msg = `No GPS signal for ${Math.round((now - lastFixAt) / 1000)} s. Showing the last reading.`;
-  else if (!current) msg = 'Measuring speed from your position…';
+  else if (!live) msg = `No position update for ${Math.round((now - lastFixAt) / 1000)} s. Showing the last reading.`;
+  else if (!current) msg = here.acc > COARSE
+    ? `Position is only within ${Math.round(here.acc)} m, too rough for speed. Turn on precise location for your browser.`
+    : 'Your device reports position but not speed. Estimating it as you move…';
   else msg = `Live, position within ${Math.round(here.acc)} m${estimated ? ', speed estimated' : ''}`;
   if ($('status').textContent !== msg) $('status').textContent = msg;
 
@@ -189,20 +199,20 @@ function drawChart() {
   });
 
   // Keep the lowest and highest sample per 2px column so long sessions stay fast and peaks survive.
+  const gap = estimated ? GAP_POSITION : GAP;
   let d = '', prev = null, col = [], colId = null;
   const flush = () => {
     if (!col.length) return;
     const lo = col.reduce((a, b) => b[1] < a[1] ? b : a), hi = col.reduce((a, b) => b[1] > a[1] ? b : a);
     for (const p of [...new Set([col[0], lo, hi, col.at(-1)])].sort((a, b) => a[0] - b[0])) {
-      d += `${!prev || p[0] - prev[0] > GAP * (estimated ? 2 : 1) ? 'M' : 'L'}${x(p[0]).toFixed(1)} ${y(p[1]).toFixed(1)}`;
+      d += `${!prev || p[0] - prev[0] > gap ? 'M' : 'L'}${x(p[0]).toFixed(1)} ${y(p[1]).toFixed(1)}`;
       prev = p;
     }
     col = [];
   };
   for (const p of pts) {
     const id = Math.floor(x(p[0]) / 2);
-    const gap = col.length && p[0] - col.at(-1)[0] > GAP;
-    if (id !== colId || gap) flush();
+    if (id !== colId || (col.length && p[0] - col.at(-1)[0] > gap)) flush();
     colId = id;
     col.push(p);
   }
